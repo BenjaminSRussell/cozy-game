@@ -1,19 +1,14 @@
-/**
- * Seasonal music and weather beds, synthesized in the Web Audio API.
- * No music files are loaded or generated on disk. A mute control is required
- * for every loop; playback does not read prefers-reduced-motion.
- */
-
 import { AudioManager } from './AudioManager';
+import { game } from '../wasm';
+import { canonicalSeason, isCricketHour, isRainyWeather, isPlayerIndoors, type BgmSeason } from '../wasm/ui';
 
-export type BgmSeason = 'spring' | 'summer' | 'autumn' | 'winter';
-
-export const BGM_NOTES: Record<BgmSeason, readonly number[]> = {
-  spring: [262, 330, 392],
-  summer: [330, 415, 494],
-  autumn: [196, 247, 294],
-  winter: [174, 220, 262],
-};
+/**
+ * Season/weather/hour classification, the indoor test and all sample synthesis run in Rust
+ * (crates/cozy-core/src/seasonal_audio_system.rs via src/wasm/ui.ts and the wasm `Game.synth`).
+ * This file keeps only the Web Audio graph, gain fades and the mute button.
+ */
+export { canonicalSeason, isCricketHour, isRainyWeather, isPlayerIndoors };
+export type { BgmSeason };
 
 /** Outdoor bed vs the ducked level used while the player is indoors. */
 export const OUTDOOR_MUSIC_GAIN = 0.22;
@@ -28,75 +23,14 @@ export interface SeasonalAudioState {
   indoors?: boolean;
 }
 
-interface StructureFootprint {
-  position: { x: number; y: number };
-  dimensions?: { x: number; y: number } | null;
-  size?: { x: number; y: number } | null;
-}
-
 interface PlayingNode {
   source: AudioBufferSourceNode;
   gain: GainNode;
   filter: BiquadFilterNode | null;
 }
 
-export function canonicalSeason(season: string): BgmSeason {
-  const value = season.trim().toLowerCase();
-  if (value === 'fall' || value === 'autumn') return 'autumn';
-  if (value === 'summer') return 'summer';
-  if (value === 'winter') return 'winter';
-  return 'spring';
-}
-
-/** Night window from 8 PM through 2 AM, exclusive of 2:00. */
-export function isCricketHour(hour: number): boolean {
-  if (!Number.isFinite(hour)) return false;
-  const wrapped = ((hour % 24) + 24) % 24;
-  return wrapped >= 20 || wrapped < 2;
-}
-
-export function isRainyWeather(weather: string): boolean {
-  const value = weather.trim().toLowerCase();
-  return value === 'rain' || value === 'rainy' || value === 'storm' || value === 'flood';
-}
-
-export function isPlayerIndoors(
-  position: { x: number; y: number },
-  buildings: readonly StructureFootprint[] | null | undefined,
-): boolean {
-  if (!buildings) return false;
-  const tx = Math.floor(position.x);
-  const ty = Math.floor(position.y);
-  return buildings.some((building) => {
-    const width = Math.max(1, Math.floor(building.dimensions?.x ?? building.size?.x ?? 1));
-    const height = Math.max(1, Math.floor(building.dimensions?.y ?? building.size?.y ?? 1));
-    const ox = Math.floor(building.position.x);
-    const oy = Math.floor(building.position.y);
-    return tx >= ox && tx < ox + width && ty >= oy && ty < oy + height;
-  });
-}
-
-/** Deterministic seasonal bed. Integer frequencies so a 2s loop has no click. */
-export function renderBgm(data: Float32Array, sampleRate: number, season: BgmSeason): void {
-  const notes = BGM_NOTES[season];
-  const harmonic = season === 'summer' ? 0.35 : season === 'autumn' ? 0.12 : 0;
-  const amp = season === 'winter' ? 0.2 : season === 'autumn' ? 0.28 : 0.34;
-  const rate = sampleRate > 0 ? sampleRate : 44100;
-  for (let i = 0; i < data.length; i++) {
-    const t = i / rate;
-    let sample = 0;
-    for (const note of notes) {
-      sample += Math.sin(2 * Math.PI * note * t);
-      if (harmonic !== 0) sample += harmonic * Math.sin(2 * Math.PI * note * 2 * t);
-    }
-    sample = (sample / notes.length) * amp;
-    if (season === 'winter') {
-      const beat = t % 2;
-      if (beat < 0.08) sample += Math.sin(2 * Math.PI * 880 * t) * (1 - beat / 0.08) * 0.15;
-    }
-    data[i] = Math.max(-1, Math.min(1, sample));
-  }
-}
+/** Mono bed synthesized by the Rust core. */
+type Bed = 'bgm' | 'rain' | 'wind' | 'crickets' | 'thunder';
 
 export class SeasonalAudioSystem {
   private audioContext: AudioContext | null = null;
@@ -273,21 +207,16 @@ export class SeasonalAudioSystem {
     else param.value = target;
   }
 
-  private makeBuffer(
-    ctx: AudioContext,
-    seconds: number,
-    fill: (data: Float32Array, sampleRate: number) => void,
-  ): AudioBuffer | null {
+  private makeBuffer(ctx: AudioContext, seconds: number, bed: Bed, season = ''): AudioBuffer | null {
     const rate = ctx.sampleRate > 0 ? ctx.sampleRate : 44100;
-    const length = Math.max(1, Math.floor(rate * seconds));
+    const samples = game().synth(bed, seconds, rate, season);
     let buffer: AudioBuffer;
     try {
-      buffer = ctx.createBuffer(1, length, rate);
+      buffer = ctx.createBuffer(1, samples.length, rate);
     } catch {
       return null;
     }
-    const data = buffer.getChannelData(0);
-    fill(data, rate);
+    buffer.getChannelData(0).set(samples);
     return buffer;
   }
 
@@ -296,7 +225,7 @@ export class SeasonalAudioSystem {
     if (!ctx) return;
     this.ensureGraph(ctx);
     if (!this.musicGain) return;
-    const buffer = this.makeBuffer(ctx, 2, (data, rate) => renderBgm(data, rate, season));
+    const buffer = this.makeBuffer(ctx, 2, 'bgm', season);
     if (!buffer) return;
     this.stopMusicSource();
     const source = ctx.createBufferSource();
@@ -315,40 +244,17 @@ export class SeasonalAudioSystem {
 
   private startRain(): void {
     if (this.rain) return;
-    this.rain = this.startBed(1, 0.2, { type: 'lowpass', frequency: 900 }, (data) => {
-      let low = 0;
-      for (let i = 0; i < data.length; i++) {
-        const white = Math.random() * 2 - 1;
-        low += 0.05 * (white - low);
-        data[i] = Math.max(-1, Math.min(1, low * 3.5));
-      }
-    });
+    this.rain = this.startBed(1, 0.2, { type: 'lowpass', frequency: 900 }, 'rain');
   }
 
   private startWind(): void {
     if (this.wind) return;
-    this.wind = this.startBed(2, 0.12, { type: 'lowpass', frequency: 420 }, (data) => {
-      let low = 0;
-      for (let i = 0; i < data.length; i++) {
-        const white = Math.random() * 2 - 1;
-        low += 0.03 * (white - low);
-        const gust = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin((2 * Math.PI * i) / data.length));
-        data[i] = Math.max(-1, Math.min(1, low * 6 * gust));
-      }
-    });
+    this.wind = this.startBed(2, 0.12, { type: 'lowpass', frequency: 420 }, 'wind');
   }
 
   private startCrickets(): void {
     if (this.crickets) return;
-    this.crickets = this.startBed(1, 0.08, null, (data, sampleRate) => {
-      const rate = sampleRate > 0 ? sampleRate : 44100;
-      for (let i = 0; i < data.length; i++) {
-        const t = i / rate;
-        const gate = Math.sin(2 * Math.PI * 14 * t);
-        const chirp = gate > 0.85 ? (gate - 0.85) / 0.15 : 0;
-        data[i] = Math.sin(2 * Math.PI * 4700 * t) * chirp * 0.5;
-      }
-    });
+    this.crickets = this.startBed(1, 0.08, null, 'crickets');
   }
 
   private maybeThunder(force: boolean): void {
@@ -358,16 +264,7 @@ export class SeasonalAudioSystem {
     const now = ctx.currentTime || 0;
     if (!force && now < this.nextThunderAt) return;
     this.stopThunder();
-    this.thunder = this.startBed(0.7, 0.4, null, (data, sampleRate) => {
-      const rate = sampleRate > 0 ? sampleRate : 44100;
-      for (let i = 0; i < data.length; i++) {
-        const t = i / rate;
-        const env = Math.exp(-t * 4);
-        const noise = (Math.random() * 2 - 1) * env;
-        const boom = Math.sin(2 * Math.PI * 55 * t) * env;
-        data[i] = Math.max(-1, Math.min(1, boom * 0.8 + noise * 0.5));
-      }
-    }, false);
+    this.thunder = this.startBed(0.7, 0.4, null, 'thunder', false);
     this.nextThunderAt = now + 7;
   }
 
@@ -375,12 +272,12 @@ export class SeasonalAudioSystem {
     seconds: number,
     gainValue: number,
     filterSpec: { type: BiquadFilterType; frequency: number } | null,
-    fill: (data: Float32Array, sampleRate: number) => void,
+    bed: Bed,
     loop = true,
   ): PlayingNode | null {
     const ctx = this.ensureContext();
     if (!ctx || !this.masterGain) return null;
-    const buffer = this.makeBuffer(ctx, seconds, fill);
+    const buffer = this.makeBuffer(ctx, seconds, bed);
     if (!buffer) return null;
     const now = ctx.currentTime || 0;
     const gain = ctx.createGain();

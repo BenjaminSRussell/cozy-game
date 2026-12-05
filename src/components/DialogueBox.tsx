@@ -14,7 +14,7 @@ import {
   type DialogueBoxProps,
   type DialogueExpression,
 } from './dialogueScript';
-import { prefersReducedMotion } from './shippingSummary';
+import { prefersReducedMotion } from './prefersReducedMotion';
 
 export type { DialogueBoxProps, DialogueExpression, DialogueOption, DialogueRequest } from './dialogueScript';
 

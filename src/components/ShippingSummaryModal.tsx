@@ -6,11 +6,11 @@ import {
   continueEndOfDay,
   formatShipmentGold,
   isEndOfDay,
-  prefersReducedMotion,
-  rollingDisplayTotal,
+  nextRollingTotal,
   shippingSummaryView,
   shippingTotalLabel,
-} from './shippingSummary';
+} from '../wasm/ui';
+import { prefersReducedMotion } from './prefersReducedMotion';
 
 export function useEndOfDayShipping(
   world: GameWorld | null,
@@ -75,7 +75,7 @@ function useRollingShipmentTotal(target: number, active: boolean): number {
 
     let frame = 0;
     const tick = () => {
-      current = rollingDisplayTotal(current, target, false);
+      current = nextRollingTotal(current, target, false);
       setShown(current);
       if (current !== target && typeof host.requestAnimationFrame === 'function') {
         frame = host.requestAnimationFrame(tick);

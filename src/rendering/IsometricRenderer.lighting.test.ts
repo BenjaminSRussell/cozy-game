@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PLACED_LIGHT_RADIUS } from '../engine/LightingSystem';
+import { placedLightRadius } from '../wasm/ui';
 import { IsometricRenderer } from './IsometricRenderer';
+
+const PLACED_LIGHT_RADIUS = {
+  lantern: placedLightRadius('lantern'),
+  torch: placedLightRadius('torch'),
+  lamp: placedLightRadius('lamp'),
+};
 
 beforeEach(() => {
   vi.stubGlobal('window', { devicePixelRatio: 1 });

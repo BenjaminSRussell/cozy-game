@@ -1,0 +1,138 @@
+name: CI
+
+on:
+  push:
+    branches: [main, rust/convert]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: ""
+
+jobs:
+  # Goldens are gitignored: generate them by running the parity generators against the ORIGINAL TypeScript
+  # (merge-base with origin/main; set the repo variable PARITY_BASE_REF to pin a commit once main no longer
+  # contains the TS), then hand them to the Rust jobs as an artifact.
+  parity:
+    name: parity goldens (from base TS)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # need the merge-base with origin/main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Generate goldens from the merge-base TS
+        run: npm run parity:ci
+        env:
+          PARITY_BASE_REF: ${{ vars.PARITY_BASE_REF }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: parity-golden
+          path: parity/golden
+          retention-days: 7
+
+  rust:
+    name: rust (${{ matrix.os }})
+    needs: parity
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: parity-golden
+          path: parity/golden
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace # includes crates/cozy-core/tests/parity_*.rs against the generated goldens
+      - name: Install wasm-pack
+        uses: jetli/wasm-pack-action@v0.4.0
+        with:
+          version: latest
+      - name: wasm-pack build (web target)
+        run: wasm-pack build crates/cozy-wasm --target web --release --out-dir ../../web-pkg/cozy-wasm --out-name cozy_wasm
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          name: cozy-wasm-pkg
+          path: web-pkg/cozy-wasm
+          retention-days: 7
+
+  web:
+    name: web (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # parity needs the merge-base with origin/main
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install wasm-pack
+        uses: jetli/wasm-pack-action@v0.4.0
+        with:
+          version: latest
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check-types
+      - name: Build wasm package (vitest and the web export load it)
+        run: npm run wasm:build
+      - run: npm test
+      - name: Expo web export
+        run: npm run build:web
+      - name: Playwright browsers
+        run: npx playwright install --with-deps chromium
+      - name: Playwright smoke
+        run: npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report-${{ matrix.os }}
+          path: |
+            playwright-report
+            test-results
+          retention-days: 7
+
+  audit:
+    name: security audit (non-blocking)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cargo-audit --locked
+      - name: cargo audit
+        run: cargo audit
+        continue-on-error: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: npm audit (prod deps)
+        run: npm audit --omit=dev
+        continue-on-error: true
