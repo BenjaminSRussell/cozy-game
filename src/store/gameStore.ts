@@ -658,13 +658,34 @@ function pushToWasm(next: Partial<StoreData>): void {
  */
 export function initGameStore(): void {
   CRAFTING_RECIPES.splice(0, CRAFTING_RECIPES.length, ...call<CraftingRecipe[]>('store', 'recipes'));
-  void useGameStore.persist.rehydrate();
+  // Without localStorage (native Hermes) zustand attaches no persist API; the store then simply is not persisted.
+  void useGameStore.persist?.rehydrate();
   syncFromWasm();
 }
 
 // ----------------------------------------------------------------------------
 // The store
 // ----------------------------------------------------------------------------
+
+/** Native Hermes has no localStorage: persist into memory there (same as PersistenceManager's fallback). */
+const memoryStorage = (() => {
+  const entries = new Map<string, string>();
+  return {
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => void entries.set(key, value),
+    removeItem: (key: string) => void entries.delete(key),
+  };
+})();
+
+function persistStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> {
+  try {
+    const local = (globalThis as { localStorage?: Storage }).localStorage;
+    if (local && typeof local.getItem === 'function' && typeof local.setItem === 'function') return local;
+  } catch {
+    /* storage access denied */
+  }
+  return memoryStorage;
+}
 
 export const useGameStore = create<GameStore>()(
   devtools(
@@ -777,7 +798,7 @@ export const useGameStore = create<GameStore>()(
       {
         // Persist key for localStorage (same key and shape as before; `unlocks` is written as an array).
         name: 'cozy-haven-storage',
-        storage: createJSONStorage(() => localStorage, { replacer: setReplacer }),
+        storage: createJSONStorage(persistStorage as () => Storage, { replacer: setReplacer }),
         // Hydrated explicitly by initGameStore() once the WASM core exists.
         skipHydration: true,
         merge: (persisted, current) => {

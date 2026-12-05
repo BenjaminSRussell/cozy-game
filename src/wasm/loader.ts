@@ -5,8 +5,11 @@
  * static files at <base>/wasm/. Metro must not bundle them (it cannot parse `import.meta`), so the
  * glue is loaded with a native dynamic import hidden from the bundler.
  * Node (vitest): the files are read from web-pkg/cozy-wasm and instantiated synchronously.
- * Native iOS/Android (Hermes) has no WebAssembly: `wasmSupported()` is false and `initWasm` rejects.
+ * Native iOS/Android (Hermes) has no WebAssembly: `initWasm` then loads the TypeScript fallback core
+ * (src/native-core, the original game logic behind the same dispatcher interface) through the
+ * platform-split `./nativeFallback`, which only exists in native bundles.
  */
+import { loadNativeFallback } from './nativeFallback';
 
 /** Minimal shape of the wasm-bindgen `Game` class (kept local so a fresh checkout type-checks without a build). */
 export interface CozyGame {
@@ -33,11 +36,14 @@ export interface CozyWasmModule {
 
 export type Envelope<T> = { ok: T } | { err: string };
 
-// Hidden from Metro/Vite: a literal `import(url)` would be rewritten by the bundler.
-const nativeImport = new Function('u', 'return import(u)') as (u: string) => Promise<unknown>;
+// Hidden from Metro/Vite: a literal `import(url)` would be rewritten by the bundler. Built lazily so merely
+// importing this file (native bundles included) never evaluates `new Function`.
+const nativeImport = (url: string): Promise<unknown> =>
+  (new Function('u', 'return import(u)') as (u: string) => Promise<unknown>)(url);
 
 let wasmModule: CozyWasmModule | null = null;
 let initPromise: Promise<void> | null = null;
+let usingFallback = false;
 
 export function wasmSupported(): boolean {
   return typeof WebAssembly !== 'undefined';
@@ -47,12 +53,28 @@ export function wasmReady(): boolean {
   return wasmModule !== null;
 }
 
+/** True when the core in use is the TypeScript fallback (no WebAssembly, or forced for tests). */
+export function usingNativeFallback(): boolean {
+  return usingFallback;
+}
+
+/** Forget the loaded core so the next `initWasm` starts over (tests that switch between wasm and fallback). */
+export function resetWasmForTests(): void {
+  wasmModule = null;
+  initPromise = null;
+  usingFallback = false;
+}
+
 /** Initialise once; later calls share the same promise. Resolves when `createGame` may be used. */
 export interface InitOptions {
   /** Directory/URL holding cozy_wasm.js + cozy_wasm_bg.wasm (default: <document base>/wasm/ in a browser, web-pkg/cozy-wasm in Node). */
   baseUrl?: string;
   /** Override the dynamic import (vitest cannot run the hidden native import). */
   importModule?: (url: string) => Promise<unknown>;
+  /** Use the TypeScript fallback core even when WebAssembly exists (tests). Needs `fallbackCore` outside native bundles. */
+  forceFallback?: boolean;
+  /** The fallback core module (`import('../native-core')`); defaults to the native bundle's own. */
+  fallbackCore?: unknown;
 }
 
 export function initWasm(options: InitOptions = {}): Promise<void> {
@@ -65,8 +87,14 @@ export function initWasm(options: InitOptions = {}): Promise<void> {
   return initPromise;
 }
 
-async function load({ baseUrl, importModule = nativeImport }: InitOptions): Promise<void> {
-  if (!wasmSupported()) throw new Error('WebAssembly is not available on this platform (native Hermes); the Rust core is web-only');
+async function load({ baseUrl, importModule = nativeImport, forceFallback, fallbackCore }: InitOptions): Promise<void> {
+  if (!wasmSupported() || forceFallback) {
+    const core = (fallbackCore as CozyWasmModule | undefined) ?? loadNativeFallback();
+    if (!core) throw new Error('WebAssembly is not available and this build has no native fallback core');
+    wasmModule = core;
+    usingFallback = true;
+    return;
+  }
   if (typeof document !== 'undefined') {
     const base = baseUrl ?? new URL('wasm/', document.baseURI).href;
     const mod = (await importModule(`${base}cozy_wasm.js`)) as CozyWasmModule;

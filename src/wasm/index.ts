@@ -5,9 +5,9 @@
  *   await bootWasm(seed)      // before first render (see WasmGate)
  *   call<T>('module', 'fn', args)
  */
-import { callGame, createGame, initWasm, type CozyGame, type InitOptions } from './loader';
+import { callGame, createGame, initWasm, resetWasmForTests, type CozyGame, type InitOptions } from './loader';
 
-export { initWasm, wasmSupported, wasmReady, callPure, createGame, callGame, unwrap } from './loader';
+export { initWasm, wasmSupported, wasmReady, usingNativeFallback, callPure, createGame, callGame, unwrap } from './loader';
 export type { CozyGame } from './loader';
 
 let shared: CozyGame | null = null;
@@ -33,4 +33,11 @@ export function game(): CozyGame {
 /** Typed call on the shared game. */
 export function call<T = unknown>(module: string, func: string, args?: unknown): T {
   return callGame<T>(game(), module, func, args);
+}
+
+/** Drop the shared game and the loaded core (tests that switch between the wasm core and the fallback). */
+export function shutdownCoreForTests(): void {
+  shared?.free();
+  shared = null;
+  resetWasmForTests();
 }

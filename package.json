@@ -16,6 +16,7 @@
     "parity:base": "node scripts/parity-base.mjs",
     "parity:gen": "vitest run -c parity/vitest.config.mts",
     "parity:ci": "node scripts/parity-ci.mjs",
+    "parity:fallback": "node scripts/parity-fallback.mjs",
     "wasm:build": "node scripts/wasm-build.mjs",
     "test:e2e": "playwright test",
     "build:web": "expo export --platform web"
