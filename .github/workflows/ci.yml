@@ -154,6 +154,27 @@ jobs:
         working-directory: android
         run: ./gradlew assembleDebug --no-daemon -PreactNativeArchitectures=arm64-v8a
 
+  native-ios:
+    name: native ios (TS fallback core, simulator build, no signing)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Expo prebuild (ios)
+        run: npx expo prebuild --platform ios --no-install
+      - name: Install pods
+        working-directory: ios
+        run: pod install
+      - name: xcodebuild for the simulator (no signing)
+        working-directory: ios
+        run: |
+          WS=$(ls -d *.xcworkspace | head -1); SCHEME="${WS%.xcworkspace}"
+          xcodebuild -workspace "$WS" -scheme "$SCHEME" -configuration Debug             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+
   audit:
     name: security audit (non-blocking)
     runs-on: ubuntu-latest
