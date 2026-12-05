@@ -1,7 +1,7 @@
 import { Renderer2D5, Camera, GameCanvas } from './Renderer2D5';
-import { useGameStore } from '../store/gameStore';
+import { batchActions, useGameStore } from '../store/gameStore';
 import { Vector2D, Vector3D } from '../types/game';
-import { lerp } from '../utils/math';
+import { call } from '../wasm';
 
 /**
  * Core Game Engine for Cozy Haven
@@ -25,6 +25,10 @@ import { lerp } from '../utils/math';
  * The engine runs on requestAnimationFrame, so a hidden tab pauses the
  * loop. Frame time is capped at 0.25s and consumed in fixed 1/60s steps
  * so a late frame cannot fast-forward the simulation.
+ *
+ * Shell only: the frame accumulator, game clock, fixed-step schedule, camera follow math, terrain tile
+ * generation and sprite tables live in Rust (crates/cozy-core/src/game_engine.rs, wasm module `engine`).
+ * This class owns rAF scheduling, canvas input listeners, renderer queueing and the debug overlay.
  */
 
 /**
@@ -87,9 +91,7 @@ function createHeadlessCanvas(): GameCanvas {
  * and skip Math.sqrt.
  */
 export function distanceSq(a: Vector2D, b: Vector2D): number {
-  const dx = a.x - b.x;
-  const dy = a.y - b.y;
-  return dx * dx + dy * dy;
+  return call<number>('engine', 'distanceSq', { a, b });
 }
 
 /**
@@ -106,62 +108,17 @@ export class GameEngine {
   /** Engine configuration */
   private config: GameEngineConfig;
 
-  /** Current engine performance statistics */
-  private stats: EngineStats = {
-    fps: 0,
-    deltaTime: 0,
-    totalElapsedTime: 0,
-    renderedObjects: 0,
-    memoryUsage: 0,
-  };
-
-  /** Whether game loop is currently running */
-  private isRunning: boolean = false;
-
-  /** Previous requestAnimationFrame timestamp, in milliseconds */
-  private lastTimestamp: number = 0;
-
-  /** Number of frames since last FPS update */
-  private frameCount: number = 0;
-
-  /** Timestamp of last FPS calculation (same clock as requestAnimationFrame) */
-  private fpsUpdateTime: number = 0;
+  /** Objects queued in the last frame (renderer bookkeeping; the clock/fps stats live in Rust). */
+  private renderedObjects = 0;
 
   /** requestAnimationFrame id, cancelled by stop() */
   private rafId: number = 0;
 
+  /** Loop scheduling flag (rAF shell state); the frame clock itself lives in Rust. */
+  private scheduled = false;
+
   /** Fixed simulation step in seconds (60 Hz). */
   private readonly FIXED_STEP = 1 / 60;
-
-  /** Leftover frame time not yet consumed by a fixed step, in seconds. */
-  private accumulator = 0;
-
-  /** Remainder of the current step, in [0, 1), for render interpolation. */
-  private interpolationAlpha = 0;
-
-  // ========== Randomization for visual variety ==========
-
-  /** Seed for terrain generation consistency */
-  private terrainSeed: number = Math.random();
-
-  // ========== Game time tracking ==========
-
-  /** Accumulated game time in seconds */
-  private gameTime: number = 0;
-
-  /** Real-world time when game started */
-  private realTimeAtStart: number = 0;
-
-  /** Real-world time when game was paused */
-  private pausedTime: number = 0;
-
-  // ========== Camera tracking ==========
-
-  /** Current camera target position (where camera should look) */
-  private cameraTarget: Vector3D | null = null;
-
-  /** Camera lerp speed (0-1, higher = faster following) */
-  private cameraLerpSpeed: number = 0.1;
 
   // ========== Input handling ==========
 
@@ -194,6 +151,7 @@ export class GameEngine {
       enablePhysics: true,
       ...config,
     };
+    call('engine', 'init', { config: this.config });
 
     this._onTouchStart = this.handleTouchStart.bind(this);
     this._onTouchMove = this.handleTouchMove.bind(this);
@@ -209,15 +167,9 @@ export class GameEngine {
    * Safe to call multiple times - will ignore if already running
    */
   start(): void {
-    if (this.isRunning) return;
+    if (!call<boolean>('engine', 'start', { perfNow: performance.now(), dateNow: Date.now() })) return;
 
-    this.isRunning = true;
-    const now = performance.now();
-    this.lastTimestamp = now;
-    this.realTimeAtStart = Date.now();
-    this.fpsUpdateTime = now;
-    this.accumulator = 0;
-
+    this.scheduled = true;
     this.setupEventListeners();
     this.rafId = requestAnimationFrame(this.loop.bind(this));
   }
@@ -228,7 +180,8 @@ export class GameEngine {
    * Cancels the pending animation frame and drops canvas listeners
    */
   stop(): void {
-    this.isRunning = false;
+    call('engine', 'stop');
+    this.scheduled = false;
     cancelAnimationFrame(this.rafId);
     this.rafId = 0;
 
@@ -246,7 +199,7 @@ export class GameEngine {
    * Call resume() to continue
    */
   pause(): void {
-    this.pausedTime = Date.now();
+    call('engine', 'pause', { dateNow: Date.now() });
   }
 
   /**
@@ -254,8 +207,7 @@ export class GameEngine {
    * Adjusts time tracking to account for pause duration
    */
   resume(): void {
-    this.realTimeAtStart += Date.now() - this.pausedTime;
-    this.pausedTime = 0;
+    call('engine', 'resume', { dateNow: Date.now() });
   }
 
   /**
@@ -264,114 +216,60 @@ export class GameEngine {
    * runs once per frame with the leftover step fraction.
    */
   private loop(timestamp: number): void {
-    if (!this.isRunning) return;
+    // The core caps a late frame, banks it in the accumulator and says how many fixed steps to run.
+    const frame = call<{ steps: number; alpha: number } | null>('engine', 'beginFrame', { timestamp });
+    if (!frame) return;
 
-    // Cap a late frame so a backgrounded tab cannot dump seconds of game time.
-    const frameTime = Math.min((timestamp - this.lastTimestamp) / 1000, 0.25);
-    this.lastTimestamp = timestamp;
-    this.accumulator += frameTime;
-    this.stats.deltaTime = frameTime;
+    // The Rust core runs every step immediately; the store snapshot is refreshed once per frame.
+    batchActions(() => this.runFixedSteps(frame.steps));
 
-    while (this.accumulator >= this.FIXED_STEP) {
-      this.fixedUpdate(this.FIXED_STEP);
-      this.accumulator -= this.FIXED_STEP;
-    }
+    this.render(frame.alpha);
 
-    const alpha = this.accumulator / this.FIXED_STEP;
-    this.render(alpha);
-
-    // Auto-save periodically. Once per displayed frame, not once per step.
-    if (this.frameCount % 3600 === 0) {
+    // Auto-save cadence and the FPS counter are counted by the core (once per displayed frame).
+    const end = call<{ autosaveDue: boolean; fpsUpdated: boolean }>('engine', 'endFrame', { timestamp });
+    if (end.autosaveDue) {
       const store = useGameStore.getState();
       if (store.world) {
         store.saveGame();
       }
     }
-
-    this.frameCount++;
-    if (timestamp - this.fpsUpdateTime >= 1000) {
-      this.stats.fps = this.frameCount;
-      this.frameCount = 0;
-      this.fpsUpdateTime = timestamp;
-
-      if (this.config.enableDebug) {
-        console.log(`FPS: ${this.stats.fps}, Memory: ${this.getMemoryUsage()}MB`);
-      }
+    if (end.fpsUpdated && this.config.enableDebug) {
+      const stats = this.getStats();
+      console.log(`FPS: ${stats.fps}, Memory: ${this.getMemoryUsage()}MB`);
     }
 
-    if (!this.isRunning) return;
+    if (!this.scheduled) return;
     this.rafId = requestAnimationFrame(this.loop.bind(this));
   }
 
   /**
-   * Advance crop growth, clock, weather, and physics by one fixed step.
-   * Called only from the accumulator, so a long frame cannot apply its whole
-   * delta as a single update.
+   * Advance clock, crop growth and weather by `count` fixed steps. The core decides what each step
+   * does (game minutes, whether the camera follows); the store actions apply it.
    */
-  private fixedUpdate(step: number): void {
-    this.gameTime += step * this.config.timeScale;
-    this.stats.totalElapsedTime = this.gameTime;
-
+  private runFixedSteps(count: number): void {
+    if (count <= 0) return;
     const store = useGameStore.getState();
-
-    if (!store.world) return;
-
-    // Update time progression (minutes per real second * timeScale)
-    const minutesPerSecond = 0.1; // 10 real seconds = 1 game minute
-    const gameMinutes = step * minutesPerSecond * this.config.timeScale;
-    store.advanceTime(gameMinutes);
-
-    // Update crop growth
-    store.updateCropGrowth(step);
-
-    // Update weather events
-    store.updateWeatherEvents(step);
-
-    // Update camera if target is set
-    if (this.cameraTarget) {
-      this.updateCamera(step);
-    }
-
-    // Physics updates if enabled
-    if (this.config.enablePhysics) {
-      this.updatePhysics(step);
+    const outputs = call<
+      Array<{ step: number; gameMinutes: number; updateCamera: boolean; updatePhysics: boolean } | null>
+    >('engine', 'fixedUpdates', { count, step: this.FIXED_STEP, hasWorld: !!store.world });
+    for (const out of outputs) {
+      if (!out) continue;
+      store.advanceTime(out.gameMinutes);
+      store.updateCropGrowth(out.step);
+      store.updateWeatherEvents(out.step);
+      if (out.updateCamera) this.updateCamera();
     }
   }
 
   /**
-   * Update camera position (smooth follow)
+   * Update camera position (smooth follow); the interpolation is computed in Rust.
    */
-  private updateCamera(deltaTime: number): void {
-    if (!this.cameraTarget) return;
-
+  private updateCamera(): void {
     const camera = this.renderer['camera'] as Camera;
-    const targetX = this.cameraTarget.x;
-    const targetY = this.cameraTarget.y;
-
-    camera.x = lerp(camera.x, targetX, this.cameraLerpSpeed);
-    camera.y = lerp(camera.y, targetY, this.cameraLerpSpeed);
-  }
-
-  /**
-   * Physics simulation (basic)
-   * Placeholder for future physics-based gameplay features
-   * Currently handles basic collision detection and movement constraints
-   * @param deltaTime - Time elapsed since last frame in seconds
-   */
-  private updatePhysics(deltaTime: number): void {
-    // Basic physics placeholder - can be extended for:
-    // - Object collision detection
-    // - Gravity and falling objects
-    // - Particle effects
-    // - Water physics for irrigation
-    // - Wind effects for crops
-    const store = useGameStore.getState();
-    if (!store.world) return;
-
-    // Future: Add physics-based interactions here
-    // Example: Check for collisions between buildings and crops
-    // Example: Apply wind effects to crops based on season
-    // Example: Simulate water flow for irrigation systems
+    const next = call<[number, number] | null>('engine', 'updateCamera', { x: camera.x, y: camera.y });
+    if (!next) return;
+    camera.x = next[0];
+    camera.y = next[1];
   }
 
   /**
@@ -379,7 +277,6 @@ export class GameEngine {
    * only for interpolation; simulation does not run here.
    */
   private render(alpha: number): void {
-    this.interpolationAlpha = alpha;
     const store = useGameStore.getState();
 
     if (!store.world) return;
@@ -392,7 +289,7 @@ export class GameEngine {
 
     // Render debug info if enabled
     if (this.config.enableDebug) {
-      this.renderDebugInfo();
+      this.renderDebugInfo(alpha);
     }
   }
 
@@ -422,7 +319,7 @@ export class GameEngine {
     // Queue player/NPCs
     this.queueCharacters();
 
-    this.stats.renderedObjects = 0; // Reset counter
+    this.renderedObjects = 0; // Reset counter
   }
 
   /**
@@ -432,29 +329,21 @@ export class GameEngine {
     const store = useGameStore.getState();
     if (!store.world) return;
 
-    // Create seeded random for consistent terrain
-    const seed = this.terrainSeed || Math.random();
-    const random = this.seededRandom(seed);
+    // Terrain tile layout (seeded variation) comes from the Rust core.
+    const tiles = call<
+      Array<{ id: string; spriteId: string; x: number; y: number; scale: number; rotation: number; opacity: number }>
+    >('engine', 'terrainTiles', { mapW: store.world.mapSize.x, mapH: store.world.mapSize.y });
+    for (const tile of tiles) {
+      this.renderer.queueRender({
+        id: tile.id,
+        spriteId: tile.spriteId,
+        position: { x: tile.x, y: tile.y, z: 0 },
+        scale: tile.scale,
+        rotation: tile.rotation,
+        opacity: tile.opacity,
+      });
 
-    // Simple grass terrain with variations
-    for (let x = 0; x < store.world.mapSize.x; x += 32) {
-      for (let y = 0; y < store.world.mapSize.y; y += 32) {
-        const tileVariation = Math.floor(random() * 3);
-        const spriteId = tileVariation === 0 ? 'grass' : tileVariation === 1 ? 'grass_variant1' : 'grass_variant2';
-        const rotation = random() > 0.8 ? (Math.PI / 2) * Math.floor(random() * 4) : 0;
-        const scale = 0.95 + random() * 0.1; // Slight size variation
-        
-        this.renderer.queueRender({
-          id: `tile_${x}_${y}`,
-          spriteId: spriteId,
-          position: { x, y, z: 0 },
-          scale: scale,
-          rotation: rotation,
-          opacity: 0.9 + random() * 0.1,
-        });
-
-        this.stats.renderedObjects++;
-      }
+      this.renderedObjects++;
     }
   }
 
@@ -466,6 +355,12 @@ export class GameEngine {
     if (!store.world) return;
 
     const random = Math.random;
+
+    // One batched call for every crop's sprite id (per-frame hot path: no per-crop marshalling).
+    const cropSprites = call<string[]>('engine', 'cropSprites', {
+      items: store.world.farmPlots.filter((p) => p.crop).map((p) => ({ cropType: p.crop!.type, stage: p.crop!.stage })),
+    });
+    let cropIndex = 0;
 
     store.world.farmPlots.forEach((plot) => {
       // Draw tilled soil with variation
@@ -482,12 +377,12 @@ export class GameEngine {
           opacity: 0.95 + random() * 0.05,
         });
 
-        this.stats.renderedObjects++;
+        this.renderedObjects++;
       }
 
       // Draw crop if present with enhanced details
       if (plot.crop) {
-        const cropStageSprite = this.getCropSpriteForStage(plot.crop.type, plot.crop.stage);
+        const cropStageSprite = cropSprites[cropIndex++];
         const swayOffset = Math.sin(Date.now() / 1000 + plot.position.x) * 0.02; // Gentle swaying
         
         this.renderer.queueRender({
@@ -504,7 +399,7 @@ export class GameEngine {
           shadowOffset: 0.2 + random() * 0.1,
         });
 
-        this.stats.renderedObjects++;
+        this.renderedObjects++;
       }
     });
   }
@@ -528,7 +423,7 @@ export class GameEngine {
         shadowOffset: 0.3,
       });
 
-      this.stats.renderedObjects++;
+      this.renderedObjects++;
     });
   }
 
@@ -551,7 +446,7 @@ export class GameEngine {
         shadowOffset: 0.1,
       });
 
-      this.stats.renderedObjects++;
+      this.renderedObjects++;
     });
 
     // Wood sources
@@ -567,7 +462,7 @@ export class GameEngine {
           shadowOffset: 0.4,
         });
 
-        this.stats.renderedObjects++;
+        this.renderedObjects++;
       }
     });
   }
@@ -591,35 +486,12 @@ export class GameEngine {
         return;
       }
 
-      // Choose visual effect based on weather type
-      let spriteId = '';
-      let opacity = 0.3;
-      let tint = '';
-
-      switch (event.type) {
-        case 'drought':
-          spriteId = 'heat_wave';
-          opacity = 0.2;
-          tint = '#FFA500'; // Orange tint
-          break;
-        case 'flood':
-          spriteId = 'water_overlay';
-          opacity = 0.4;
-          tint = '#4169E1'; // Blue tint
-          break;
-        case 'rain':
-          spriteId = 'rain_effect';
-          opacity = 0.3;
-          tint = '#87CEEB'; // Sky blue tint
-          break;
-        case 'storm':
-          spriteId = 'storm_cloud';
-          opacity = 0.5;
-          tint = '#696969'; // Gray tint
-          break;
-        default:
-          return; // No visual for normal weather
-      }
+      // Sprite, base opacity and tint for the weather type come from the Rust core (null = no visual).
+      const overlay = call<{ spriteId: string; opacity: number; tint: string } | null>('engine', 'weatherOverlay', {
+        kind: event.type,
+      });
+      if (!overlay) return;
+      const { spriteId, opacity, tint } = overlay;
 
       // Render weather effect as overlay
       this.renderer.queueRender({
@@ -632,7 +504,7 @@ export class GameEngine {
         tint,
       });
 
-      this.stats.renderedObjects++;
+      this.renderedObjects++;
     });
 
     // Render dam buildings
@@ -640,8 +512,7 @@ export class GameEngine {
       if (!dam.operational) return;
 
       // Render dam structure
-      const damSprite = dam.type === 'small_dam' ? 'small_dam_sprite' : 
-                        dam.type === 'medium_dam' ? 'medium_dam_sprite' : 'large_dam_sprite';
+      const damSprite = call<string>('engine', 'damSprite', { type: dam.type });
 
       this.renderer.queueRender({
         id: `dam_${dam.id}`,
@@ -654,7 +525,7 @@ export class GameEngine {
         shadowOffset: 0.5,
       });
 
-      this.stats.renderedObjects++;
+      this.renderedObjects++;
 
       // Render protection area indicator (subtle)
       if (dam.protectedAreas.length > 0) {
@@ -668,7 +539,7 @@ export class GameEngine {
           tint: '#00FF00', // Green tint for protection
         });
 
-        this.stats.renderedObjects++;
+        this.renderedObjects++;
       }
     });
   }
@@ -703,7 +574,7 @@ export class GameEngine {
       shadowOffset: 0.3,
     });
 
-    this.stats.renderedObjects++;
+    this.renderedObjects++;
 
     // Future: Render NPCs when NPC system is implemented
     // Example:
@@ -717,45 +588,14 @@ export class GameEngine {
     //     opacity: 1,
     //     shadowOffset: 0.2,
     //   });
-    //   this.stats.renderedObjects++;
+    //   this.renderedObjects++;
     // });
-  }
-
-  /**
-   * Get crop sprite based on growth stage
-   * Maps crop type and growth stage to appropriate sprite ID
-   * Different stages use different sprite variations for visual progression
-   * @param cropType - Type of crop ('wheat', 'carrot', 'tomato', 'corn')
-   * @param stage - Current growth stage (CropStage enum value)
-   * @returns Sprite ID for the crop at this stage
-   */
-  private getCropSpriteForStage(cropType: string, stage: number): string {
-    // Map growth stages to sprite variations
-    // Format: {cropType}_{stage}
-    // Example: 'wheat_0' (seed), 'wheat_1' (sprouting), 'wheat_4' (harvestable)
-    
-    const stageSuffixes: { [key: number]: string } = {
-      0: '_seed',      // SEED
-      1: '_sprout',    // SPROUTING
-      2: '_growing',   // GROWING
-      3: '_mature',    // MATURE
-      4: '_harvest',   // HARVESTABLE
-      5: '_dead',      // DEAD
-    };
-
-    const safeStage = Math.max(0, Math.min(5, Math.floor(stage)));
-    const stageSuffix = stageSuffixes[safeStage];
-    if (stageSuffix === undefined) {
-      return cropType;
-    }
-
-    return `${cropType}${stageSuffix}`;
   }
 
   /**
    * Render debug information
    */
-  private renderDebugInfo(): void {
+  private renderDebugInfo(alpha: number): void {
     const ctx = this.canvas.context;
 
     ctx.save();
@@ -763,12 +603,13 @@ export class GameEngine {
     ctx.font = '12px monospace';
     ctx.textBaseline = 'top';
 
+    const stats = this.getStats();
     const debugText = [
-      `FPS: ${this.stats.fps}`,
-      `DeltaTime: ${this.stats.deltaTime.toFixed(3)}s`,
-      `Alpha: ${this.interpolationAlpha.toFixed(3)}`,
-      `Game Time: ${(this.stats.totalElapsedTime / 60).toFixed(1)}m`,
-      `Objects: ${this.stats.renderedObjects}`,
+      `FPS: ${stats.fps}`,
+      `DeltaTime: ${stats.deltaTime.toFixed(3)}s`,
+      `Alpha: ${alpha.toFixed(3)}`,
+      `Game Time: ${(stats.totalElapsedTime / 60).toFixed(1)}m`,
+      `Objects: ${stats.renderedObjects}`,
       `Memory: ${this.getMemoryUsage()}MB`,
     ];
 
@@ -783,22 +624,21 @@ export class GameEngine {
    * Set camera target
    */
   setCameraTarget(target: Vector3D, lerpSpeed: number = 0.1): void {
-    this.cameraTarget = target;
-    this.cameraLerpSpeed = lerpSpeed;
+    call('engine', 'setCameraTarget', { target, lerpSpeed });
   }
 
   /**
    * Get current game time (seconds)
    */
   getGameTime(): number {
-    return this.gameTime;
+    return call<number>('engine', 'getGameTime');
   }
 
   /**
    * Get engine statistics
    */
   getStats(): EngineStats {
-    return this.stats;
+    return { ...call<EngineStats>('engine', 'getStats'), renderedObjects: this.renderedObjects };
   }
 
   /**
@@ -880,22 +720,9 @@ export class GameEngine {
   }
 
   /**
-   * Mulberry32 generator for consistent terrain. Period is 2^32.
-   */
-  private seededRandom(seed: number): () => number {
-    let s = seed >>> 0;
-    return (): number => {
-      s += 0x6D2B79F5;
-      let t = Math.imul(s ^ (s >>> 15), 1 | s);
-      t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-  }
-
-  /**
    * Regenerate terrain with new seed for variety
    */
   regenerateTerrain(): void {
-    this.terrainSeed = Math.random();
+    call('engine', 'regenerateTerrain');
   }
 }

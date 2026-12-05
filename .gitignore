@@ -39,3 +39,12 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# rust/wasm
+target/
+web-pkg/
+public/wasm/
+test-results/
+playwright-report/
+parity/.base/
+parity/golden/

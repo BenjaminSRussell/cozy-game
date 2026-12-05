@@ -6,8 +6,8 @@
  */
 
 import { GameWorld, CropStage } from '../types/game';
-import { gridToScreen, screenToGrid } from '../engine/TileMap';
-import { LightingSystem, placedLightSources } from '../engine/LightingSystem';
+import { gridToScreen, screenToGrid } from '../wasm/iso';
+import { getAmbientColor, placedLightSources } from '../wasm/ui';
 import { TextureManager } from './TextureManager';
 import { WindSystem, WindVector } from '../systems/WindSystem';
 import { DemoAssets } from '../assets/DemoAssets';
@@ -1661,7 +1661,7 @@ export class IsometricRenderer {
   private drawAmbientFilter(world: GameWorld): void {
     const minutes = world.dayTime;
     if (typeof minutes !== 'number' || !Number.isFinite(minutes)) return;
-    const color = LightingSystem.getAmbientColor(minutes);
+    const color = getAmbientColor(minutes);
     if (!(color.a > 0) || this.cssWidth <= 0 || this.cssHeight <= 0) return;
 
     const lights = this.ambientCutouts(world);

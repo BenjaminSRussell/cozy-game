@@ -3,7 +3,7 @@ import { View, Text, TouchableOpacity, StyleSheet, ScrollView, Image } from 'rea
 import { useGameStore, CRAFTING_RECIPES } from '../store/gameStore';
 import { countCraftingInput, hasCraftingInputs } from '../store/craftingInputs';
 import { ToolType, ToolTier, CraftingRecipe } from '../types/game';
-import { filterCraftingRecipesByLevel, recipesAvailableLabel } from './craftingRecipeFilter';
+import { filterCraftingRecipesByLevel, recipesAvailableLabel } from '../wasm/ui';
 
 interface CraftingMenuProps {
     onClose: () => void;

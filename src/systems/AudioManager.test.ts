@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AudioManager, footstepSurfaceAt } from './AudioManager';
+import { AudioManager } from './AudioManager';
 
 function resetAudioSingleton(): void {
   (AudioManager as unknown as { instance: AudioManager | null }).instance = null;
@@ -397,49 +397,5 @@ describe('AudioManager synthesized tool SFX', () => {
     audio.muteAll();
     audio.startWaterLoop();
     expect(ctx.sources).toHaveLength(1);
-  });
-});
-
-describe('footstepSurfaceAt', () => {
-  it('picks wood, stone, dirt, puddle, or grass from the tile underfoot', () => {
-    expect(footstepSurfaceAt({ x: 1.2, y: 3.8 })).toBe('grass');
-    expect(footstepSurfaceAt({ x: 1, y: 1, weather: 'rain' })).toBe('water_puddle');
-    expect(footstepSurfaceAt({
-      x: 2,
-      y: 2,
-      weather: 'storm',
-      roads: [{ position: { x: 2, y: 2 }, grade: 'paved' }],
-    })).toBe('stone_path');
-    expect(footstepSurfaceAt({
-      x: 2.2,
-      y: 2.4,
-      roads: [{ position: { x: 2, y: 2 }, grade: 'gravel' }],
-    })).toBe('dirt');
-    expect(footstepSurfaceAt({
-      x: 4,
-      y: 4,
-      plots: [{ position: { x: 4, y: 4 }, tilled: true }],
-    })).toBe('dirt');
-    expect(footstepSurfaceAt({
-      x: 5,
-      y: 5,
-      plots: [{ position: { x: 5, y: 5 }, tilled: false }],
-    })).toBe('grass');
-    expect(footstepSurfaceAt({
-      x: 0.2,
-      y: 0.2,
-      weather: 'flood',
-      buildings: [{ position: { x: 0, y: 0 }, dimensions: { x: 2, y: 2 } }],
-    })).toBe('wood_floor');
-    expect(footstepSurfaceAt({
-      x: 3.9,
-      y: 3.1,
-      buildings: [{ position: { x: 3, y: 3 }, size: { x: 1, y: 1 } }],
-    })).toBe('wood_floor');
-    expect(footstepSurfaceAt({
-      x: 4.1,
-      y: 3.1,
-      buildings: [{ position: { x: 3, y: 3 }, size: { x: 1, y: 1 } }],
-    })).toBe('grass');
   });
 });
