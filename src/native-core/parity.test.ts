@@ -10,7 +10,10 @@ import { wasmExports, wasmReady } from '../wasm/loader';
 import * as Native from './index';
 
 const available = wasmReady();
-const d = describe.skipIf(!available);
+// Locally the suite may skip when the wasm package has not been built. In CI (CI env set) the web job builds it
+// first, so a missing package must fail the run instead of skipping it silently (review M2).
+const inCi = Boolean(process.env.CI);
+const d = describe.skipIf(!available && !inCi);
 
 type G = { call(module: string, func: string, args: string): string };
 interface Pair {
@@ -254,7 +257,12 @@ d('store dispatcher parity', () => {
   });
 
   const goldenFile = resolve(process.cwd(), 'parity/golden/store.json');
-  it.skipIf(!existsSync(goldenFile))('replays the store golden op streams (parity/golden/store.json)', () => {
+  // The web CI job generates parity/golden/store.json before `npm test`; in CI a missing golden is a failure, not a
+  // skip, so the replay can't silently stop running (review M2).
+  it.skipIf(!existsSync(goldenFile) && !inCi)('replays the store golden op streams (parity/golden/store.json)', () => {
+    if (!existsSync(goldenFile)) {
+      throw new Error(`missing ${goldenFile}: CI must generate the store golden before running vitest`);
+    }
     const cases = JSON.parse(readFileSync(goldenFile, 'utf8')) as Array<{ input: { seed: number; ops: any[] } }>;
     for (const c of cases.slice(0, 6)) {
       const p = pair(c.input.seed);

@@ -105,6 +105,15 @@ jobs:
       - run: npm run check-types
       - name: Build wasm package (vitest and the web export load it)
         run: npm run wasm:build
+      # src/native-core/parity.test.ts replays the store golden op streams through both cores (wasm vs TS
+      # fallback); it only needs the golden's inputs. Generate it here from the in-repo original TS
+      # (src/native-core/legacy, proven byte-identical to the base TS by the parity job's parity:fallback step),
+      # so this job does not depend on the parity job. Under CI a missing golden fails the test (review M2).
+      - name: Generate the store parity golden (from src/native-core/legacy)
+        run: npx vitest run -c parity/vitest.config.mts gens/store.test.ts
+        env:
+          PARITY_BASE: src/native-core/legacy
+          PARITY_OUT: parity/golden
       - run: npm test
       - name: Expo web export
         run: npm run build:web
