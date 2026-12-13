@@ -1,60 +1,22 @@
 import type { Item } from '../types/game';
+import { callPure } from '../wasm';
 
 type CraftingStack = Pick<Item, 'id' | 'type' | 'name' | 'quantity'>;
 
-/**
- * Recipe keys are resource ids (`wood`, `stone`, `iron`).
- * Stack ids are often unique instances, so also accept `type` and display name.
- */
-export function inventoryItemMatchesInput(
-  item: Pick<Item, 'id' | 'type' | 'name'>,
-  inputId: string,
-): boolean {
-  return (
-    item.id === inputId ||
-    item.type === inputId ||
-    item.name?.toLowerCase() === inputId.toLowerCase()
-  );
-}
-
+/** Rust-backed (crates/cozy-core crafting_inputs): units of a recipe input held across matching stacks. */
 export function countCraftingInput(inventory: readonly CraftingStack[], inputId: string): number {
-  return inventory.reduce((total, item) => {
-    return total + (inventoryItemMatchesInput(item, inputId) ? item.quantity : 0);
-  }, 0);
+  return callPure<number>('crafting', 'count', { inventory, inputId });
 }
 
-/**
- * Removes recipe inputs across every matching stack.
- * Returns null when the inventory cannot pay the full cost.
- */
+/** True when the inventory can pay the full recipe input cost. */
+export function hasCraftingInputs(inventory: readonly CraftingStack[], inputs: Record<string, number>): boolean {
+  return callPure<boolean>('crafting', 'has', { inventory, inputs });
+}
+
+/** Inventory after paying the recipe inputs, or null when it cannot pay. */
 export function consumeCraftingInputs<T extends CraftingStack>(
   inventory: readonly T[],
   inputs: Record<string, number>,
 ): T[] | null {
-  const quantities = inventory.map((item) => item.quantity);
-
-  for (const [inputId, required] of Object.entries(inputs)) {
-    let needed = required;
-    for (let index = 0; index < inventory.length && needed > 0; index += 1) {
-      if (quantities[index] <= 0) continue;
-      if (!inventoryItemMatchesInput(inventory[index], inputId)) continue;
-      const take = Math.min(quantities[index], needed);
-      quantities[index] -= take;
-      needed -= take;
-    }
-    if (needed > 0) return null;
-  }
-
-  return inventory
-    .map((item, index) => (
-      quantities[index] === item.quantity ? item : { ...item, quantity: quantities[index] }
-    ))
-    .filter((item) => item.quantity > 0);
-}
-
-export function hasCraftingInputs(
-  inventory: readonly CraftingStack[],
-  inputs: Record<string, number>,
-): boolean {
-  return consumeCraftingInputs(inventory, inputs) !== null;
+  return callPure<T[] | null>('crafting', 'consume', { inventory, inputs });
 }

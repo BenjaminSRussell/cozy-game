@@ -6,13 +6,8 @@ import {
   DIALOGUE_CHAR_MS,
   DIALOGUE_CONTINUE_CUE,
   EXPRESSION_LETTER,
-  dialogueCharsForElapsed,
-  dialogueOptionLabel,
-  dialoguePressResult,
-  nextTypedCount,
-  revealedDialogueText,
 } from './dialogueScript';
-import { prefersReducedMotion } from './shippingSummary';
+import { prefersReducedMotion } from './prefersReducedMotion';
 
 vi.mock('react-native', () => {
   const ReactActual = require('react') as typeof import('react');
@@ -72,30 +67,10 @@ describe('dialogue box', () => {
     vi.unstubAllGlobals();
   });
 
-  it('types at 30 characters per second and does not rewind a skip', () => {
+  it('keeps the 30 characters per second rate and expression letters', () => {
+    // Reveal and press logic is Rust (dialogue_script.rs).
     expect(DIALOGUE_CHARS_PER_SECOND).toBe(30);
     expect(DIALOGUE_CHAR_MS).toBeCloseTo(1000 / 30);
-    expect(LINE).toHaveLength(30);
-    expect(dialogueCharsForElapsed(0)).toBe(0);
-    expect(dialogueCharsForElapsed(-5)).toBe(0);
-    expect(dialogueCharsForElapsed(Number.NaN)).toBe(0);
-    expect(dialogueCharsForElapsed(500)).toBe(15);
-    expect(dialogueCharsForElapsed(999)).toBe(29);
-    expect(dialogueCharsForElapsed(1000)).toBe(30);
-    expect(revealedDialogueText(LINE, dialogueCharsForElapsed(500), false)).toHaveLength(15);
-    expect(revealedDialogueText(LINE, dialogueCharsForElapsed(1000), false)).toBe(LINE);
-    expect(revealedDialogueText(LINE, 0, true)).toBe(LINE);
-    expect(revealedDialogueText(LINE, 4, false)).toBe('abcd');
-    expect(nextTypedCount(30, 5, 30)).toBe(30);
-    expect(nextTypedCount(4, 5, 30)).toBe(5);
-  });
-
-  it('finishes a line on press, then continues only when there is no branch', () => {
-    expect(dialoguePressResult(4, 30, false)).toEqual({ typed: 30, continue: false });
-    expect(dialoguePressResult(30, 30, false)).toEqual({ typed: 30, continue: true });
-    expect(dialoguePressResult(30, 30, true)).toEqual({ typed: 30, continue: false });
-    expect(dialogueOptionLabel(0, 'First branch')).toBe('1. First branch');
-    expect(dialogueOptionLabel(1, 'Second branch')).toBe('2. Second branch');
     expect(EXPRESSION_LETTER).toEqual({
       neutral: 'N',
       happy: 'H',

@@ -1,5 +1,5 @@
 import { Vector3D, Vector2D, SpriteAsset } from '../types/game';
-import { lerp } from '../utils/math';
+import { lerp } from '../wasm/math';
 
 /**
  * 2.5D Renderer for Cozy Haven

@@ -44,60 +44,12 @@ export interface DialogueBoxProps extends DialogueRequest {
   visible?: boolean;
 }
 
-export function dialogueExpression(value: DialogueExpression | undefined): DialogueExpression {
-  if (value === 'happy' || value === 'surprised' || value === 'sad') return value;
-  return 'neutral';
-}
-
-export function dialogueCharsForElapsed(elapsedMs: number): number {
-  if (!Number.isFinite(elapsedMs) || elapsedMs <= 0) return 0;
-  return Math.floor((elapsedMs * DIALOGUE_CHARS_PER_SECOND) / 1000);
-}
-
-/** Revealed slice of a line. Reduced motion shows the whole line at once. */
-export function revealedDialogueText(
-  line: string,
-  typed: number,
-  reducedMotion: boolean,
-): string {
-  if (reducedMotion) return line;
-  if (!Number.isFinite(typed) || typed <= 0) return '';
-  return line.slice(0, Math.min(line.length, Math.floor(typed)));
-}
-
-export function dialogueOptionLabel(index: number, label: string): string {
-  return `${index + 1}. ${label}`;
-}
-
-/**
- * A press mid-line finishes the line. A press on a finished line continues,
- * unless branching options are the way forward.
- */
-export function dialoguePressResult(
-  revealed: number,
-  lineLength: number,
-  hasOptions: boolean,
-): { typed: number; continue: boolean } {
-  const length = Math.max(0, Math.floor(lineLength));
-  const shown = Number.isFinite(revealed)
-    ? Math.min(length, Math.max(0, Math.floor(revealed)))
-    : 0;
-  if (shown < length) return { typed: length, continue: false };
-  return { typed: length, continue: !hasOptions };
-}
-
-/** Elapsed typewriter count. Never rewinds a line that was skipped ahead. */
-export function nextTypedCount(
-  current: number,
-  elapsedCount: number,
-  lineLength: number,
-): number {
-  const length = Math.max(0, Math.floor(lineLength));
-  const safeCurrent = Number.isFinite(current)
-    ? Math.min(length, Math.max(0, Math.floor(current)))
-    : 0;
-  const safeElapsed = Number.isFinite(elapsedCount)
-    ? Math.min(length, Math.max(0, Math.floor(elapsedCount)))
-    : 0;
-  return Math.max(safeCurrent, safeElapsed);
-}
+// Typewriter reveal and press logic runs in Rust (crates/cozy-core/src/dialogue_script.rs).
+export {
+  dialogueCharsForElapsed,
+  dialogueExpression,
+  dialogueOptionLabel,
+  dialoguePressResult,
+  nextTypedCount,
+  revealedDialogueText,
+} from '../wasm/screen';

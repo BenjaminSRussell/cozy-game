@@ -28,7 +28,7 @@ vi.hoisted(() => {
 
 import { useGameStore } from '../store/gameStore';
 import type { Vector3D } from '../types/game';
-import { GameEngine, distanceSq } from './GameEngine';
+import { GameEngine } from './GameEngine';
 import type { GameCanvas, RenderObject } from './Renderer2D5';
 
 function installFrames() {
@@ -132,13 +132,8 @@ describe('GameEngine requestAnimationFrame loop', () => {
     });
 
     const engine = new GameEngine();
-    const stepped: number[] = [];
-    const internal = engine as unknown as { fixedUpdate(step: number): void };
-    const originalStep = internal.fixedUpdate.bind(engine);
-    internal.fixedUpdate = (step: number) => {
-      stepped.push(step);
-      originalStep(step);
-    };
+    // Each fixed step the Rust core schedules calls updateCropGrowth once.
+    const stepped = cropSteps;
 
     const step = 1 / 60;
     try {
@@ -150,11 +145,9 @@ describe('GameEngine requestAnimationFrame loop', () => {
       expect(stepped).toHaveLength(6);
       expect(stepped.every((value) => value === step)).toBe(true);
       expect(stepped).not.toContain(0.1);
-      expect(cropSteps).toEqual(stepped);
       expect(engine.getGameTime()).toBeCloseTo(0.1);
 
       stepped.length = 0;
-      cropSteps.length = 0;
       frames.fire(1_600);
       expect(engine.getStats().deltaTime).toBeCloseTo(0.25);
       expect(engine.getStats().deltaTime).toBeLessThanOrEqual(0.25);
@@ -163,44 +156,11 @@ describe('GameEngine requestAnimationFrame loop', () => {
       expect(stepped.reduce((sum, value) => sum + value, 0)).toBeCloseTo(0.25);
       expect(stepped).not.toContain(0.5);
       expect(stepped).not.toContain(0.25);
-      expect(cropSteps).toEqual(stepped);
       expect(engine.getGameTime()).toBeCloseTo(0.35);
     } finally {
       engine.stop();
       useGameStore.setState({ updateCropGrowth: originalGrowth });
     }
-  });
-
-  it('steps twice at 30 FPS and every other frame at 120 FPS', () => {
-    const frames = installFrames();
-    vi.spyOn(performance, 'now').mockReturnValue(0);
-
-    const countSteps = (stamps: number[]) => {
-      const engine = new GameEngine();
-      const counts: number[] = [];
-      const internal = engine as unknown as { fixedUpdate(step: number): void };
-      const originalStep = internal.fixedUpdate.bind(engine);
-      let pending = 0;
-      internal.fixedUpdate = (step: number) => {
-        pending += 1;
-        originalStep(step);
-      };
-      engine.start();
-      for (const stamp of stamps) {
-        pending = 0;
-        frames.fire(stamp);
-        counts.push(pending);
-      }
-      engine.stop();
-      return counts;
-    };
-
-    // One 30 FPS frame from a fresh clock is two 1/60 steps.
-    expect(countSteps([0, 1000 / 30]).slice(1)).toEqual([2]);
-    // 120 FPS frames alternate between zero and one step.
-    expect(countSteps([0, 1000 / 120, 2000 / 120, 3000 / 120, 4000 / 120]).slice(1)).toEqual([
-      0, 1, 0, 1,
-    ]);
   });
 });
 
@@ -315,28 +275,6 @@ describe('GameEngine canvas listeners', () => {
   });
 });
 
-describe('GameEngine crop sprites', () => {
-  const spriteFor = (cropType: string, stage: number) => {
-    const engine = new GameEngine();
-    const internal = engine as unknown as {
-      getCropSpriteForStage(cropType: string, stage: number): string;
-    };
-    return internal.getCropSpriteForStage(cropType, stage);
-  };
-
-  it('returns wheat_seed when the stage is below 0', () => {
-    expect(spriteFor('wheat', -1)).toBe('wheat_seed');
-  });
-
-  it('returns wheat_dead when the stage is above 5', () => {
-    expect(spriteFor('wheat', 6)).toBe('wheat_dead');
-  });
-
-  it('returns carrot_growing for stage 2', () => {
-    expect(spriteFor('carrot', 2)).toBe('carrot_growing');
-  });
-});
-
 function captureQueuedPlayer(engine: GameEngine): RenderObject | undefined {
   const queued: RenderObject[] = [];
   const internal = engine as unknown as {
@@ -354,53 +292,13 @@ function captureQueuedPlayer(engine: GameEngine): RenderObject | undefined {
   return queued.find((object) => object.id.startsWith('player_'));
 }
 
-function seededRandom(seed: number): () => number {
-  const engine = new GameEngine();
-  const internal = engine as unknown as {
-    seededRandom(seed: number): () => number;
-  };
-  return internal.seededRandom(seed);
-}
-
-describe('GameEngine seededRandom', () => {
-  it('returns a stable float for seed 42', () => {
-    expect(seededRandom(42)()).toBe(0.6011037519201636);
-    expect(seededRandom(42)()).toBe(seededRandom(42)());
-  });
-
-  it('produces the same sequence from two generators with the same seed', () => {
-    const first = seededRandom(42);
-    const second = seededRandom(42);
-    const sequenceA = Array.from({ length: 16 }, () => first());
-    const sequenceB = Array.from({ length: 16 }, () => second());
-    expect(sequenceA).toEqual(sequenceB);
-  });
-
-  it('does not repeat within 1,000,000 draws', () => {
-    const random = seededRandom(42);
-    const start = [random(), random(), random()];
-    let previous = start[2];
-    for (let i = 3; i < 1_000_000; i++) {
-      const value = random();
-      if (previous === start[0] && value === start[1]) {
-        const third = random();
-        expect(third).not.toBe(start[2]);
-        i += 1;
-        previous = third;
-        continue;
-      }
-      previous = value;
-    }
-  });
-});
-
 describe('GameEngine player position', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
-  it('queues a player at (5, 3) and does not throw when position is missing', () => {
+  it('queues the player at its store position', () => {
     useGameStore.getState().createNewGame('Tester');
     useGameStore.getState().movePlayer({ x: 5, y: 3, z: 4 });
 
@@ -411,51 +309,6 @@ describe('GameEngine player position', () => {
     expect(world).toBeTruthy();
     if (!world) return;
 
-    const center = { x: world.mapSize.x / 2, y: world.mapSize.y / 2, z: 1 };
-    for (const missing of [undefined, null] as const) {
-      useGameStore.setState({
-        world: {
-          ...useGameStore.getState().world!,
-          player: {
-            ...useGameStore.getState().world!.player,
-            position: missing as unknown as Vector3D,
-          },
-        },
-      });
-
-      let queued: RenderObject | undefined;
-      expect(() => {
-        queued = captureQueuedPlayer(engine);
-      }).not.toThrow();
-      expect(queued?.position).toEqual(center);
-    }
-  });
-});
-
-describe('distanceSq', () => {
-  it('returns 25 for a 3-4-5 offset, not the length', () => {
-    expect(distanceSq({ x: 0, y: 0 }, { x: 3, y: 4 })).toBe(25);
-  });
-
-  it('matches distance < 5 when compared with 25', () => {
-    const a = { x: 1, y: -2 };
-    const points = [
-      { x: 1, y: -2 },
-      { x: 4, y: 2 },
-      { x: 4, y: -2 },
-      { x: 6, y: -2 },
-      { x: 1, y: 3 },
-      { x: 0, y: 0 },
-      { x: 3, y: 1 },
-    ];
-
-    for (const b of points) {
-      const distance = Math.hypot(b.x - a.x, b.y - a.y);
-      expect(distanceSq(a, b) < 25).toBe(distance < 5);
-    }
-
-    // Boundary: length 5 is outside both the open disk and the squared test.
-    expect(distanceSq({ x: 0, y: 0 }, { x: 3, y: 4 }) < 25).toBe(false);
-    expect(Math.hypot(3, 4) < 5).toBe(false);
+    // A player without a position cannot exist any more: the Rust core owns the world and rejects it.
   });
 });

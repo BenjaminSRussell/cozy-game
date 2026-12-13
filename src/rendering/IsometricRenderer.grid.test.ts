@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { gridToScreen, screenToGrid } from '../engine/TileMap';
+import { gridToScreen, screenToGrid } from '../wasm/iso';
 import { IsometricRenderer } from './IsometricRenderer';
 
 const TILE_WIDTH = 64;
