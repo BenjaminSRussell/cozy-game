@@ -6,6 +6,8 @@ import { extname, join, normalize, resolve } from 'node:path';
 
 const root = resolve(process.argv[2] ?? 'dist');
 const port = Number(process.argv[3] ?? process.env.PORT ?? 4391);
+// Loopback unless HOST says otherwise: a bare listen(port) binds every interface.
+const host = process.env.HOST || '127.0.0.1';
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.wasm': 'application/wasm', '.ttf': 'font/ttf', '.mp3': 'audio/mpeg', '.wav': 'audio/wav' };
 
 createServer((req, res) => {
@@ -15,4 +17,4 @@ createServer((req, res) => {
   if (!existsSync(file) || statSync(file).isDirectory()) file = join(root, 'index.html');
   res.writeHead(200, { 'Content-Type': types[extname(file)] ?? 'application/octet-stream' });
   createReadStream(file).pipe(res);
-}).listen(port, () => console.log(`serving ${root} at http://localhost:${port}`));
+}).listen(port, host, () => console.log(`serving ${root} at http://${host}:${port}`));
