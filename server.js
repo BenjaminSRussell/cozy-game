@@ -10,6 +10,8 @@ const path = require('path');
 const url = require('url');
 
 const PORT = 3001;
+// Loopback unless HOST says otherwise: a bare listen(PORT) binds every interface.
+const HOST = process.env.HOST || '127.0.0.1';
 const MIME_TYPES = {
     '.html': 'text/html',
     '.js': 'text/javascript',
@@ -103,12 +105,12 @@ server.on('error', (err) => {
 });
 
 // Start server
-server.listen(PORT, () => {
+server.listen(PORT, HOST, () => {
     console.log('\n🎮 Cozy Haven - Free Farming Game');
     console.log('=====================================');
-    console.log(`🚀 Server running at: http://localhost:${PORT}`);
+    console.log(`🚀 Server running at: http://${HOST}:${PORT}`);
     console.log(`📁 Serving from: ${__dirname}`);
-    console.log(`🌐 Open browser: http://localhost:${PORT}`);
+    console.log(`🌐 Open browser: http://${HOST}:${PORT}`);
     console.log('\n🎯 Game Features:');
     console.log('   ✅ 1,450+ Free Assets');
     console.log('   ✅ WebGL 2.0 Renderer');
